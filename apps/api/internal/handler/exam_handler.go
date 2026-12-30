@@ -3,6 +3,7 @@ package handler
 import (
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -53,7 +54,19 @@ func (h *ExamHandler) GetModuleQuestions(w http.ResponseWriter, r *http.Request)
 	}
 	module := domain.ModuleType(chi.URLParam(r, "module"))
 
-	questions, err := h.repo.GetQuestionsByModule(r.Context(), examID, module)
+	level := r.URL.Query().Get("level")
+	if level == "" {
+		level = "A1"
+	}
+
+	limit := 5
+	if rawLimit := r.URL.Query().Get("limit"); rawLimit != "" {
+		if parsed, err := strconv.Atoi(rawLimit); err == nil && parsed > 0 {
+			limit = parsed
+		}
+	}
+
+	questions, err := h.repo.GetRandomQuestionsByLevel(r.Context(), examID, module, level, limit)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -62,8 +75,10 @@ func (h *ExamHandler) GetModuleQuestions(w http.ResponseWriter, r *http.Request)
 }
 
 type StartAttemptRequest struct {
-	UserID uuid.UUID       `json:"user_id"` // Temporary until JWT auth middleware is wired
-	Exam   domain.ExamType `json:"exam"`
+	UserID        uuid.UUID       `json:"user_id"` // Temporary until JWT auth middleware is wired
+	Exam          domain.ExamType `json:"exam"`
+	CEFRLevel     string          `json:"cefr_level"`
+	QuestionCount int             `json:"question_count"`
 }
 
 func (h *ExamHandler) StartAttempt(w http.ResponseWriter, r *http.Request) {
@@ -79,9 +94,23 @@ func (h *ExamHandler) StartAttempt(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
+	if req.CEFRLevel == "" {
+		req.CEFRLevel = "A1"
+	}
+	if req.QuestionCount <= 0 {
+		req.QuestionCount = 5
+	}
 
 	duration := moduleDuration(req.Exam, module)
-	attempt, err := h.repo.CreateAttempt(r.Context(), req.UserID, examID, module, duration)
+	attempt, err := h.repo.CreateAttemptWithLevel(
+		r.Context(),
+		req.UserID,
+		examID,
+		module,
+		req.CEFRLevel,
+		req.QuestionCount,
+		duration,
+	)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return

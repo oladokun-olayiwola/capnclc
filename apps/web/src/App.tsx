@@ -34,6 +34,16 @@ export default function App() {
 	const [currentIndex, setCurrentIndex] = useState(0);
 	const [answers, setAnswers] = useState<Record<string, number>>({});
 	const [timeLeft, setTimeLeft] = useState<number>(0);
+	const [level, setLevel] = useState("A1");
+	const [questionCount, setQuestionCount] = useState<number>(5);
+
+	const LEVELS = [
+		{ code: "A1", label: "A1 — Beginner", enabled: true },
+		{ code: "A2", label: "A2 — Elementary", enabled: false },
+		{ code: "B1", label: "B1 — Intermediate", enabled: false },
+		{ code: "B2", label: "B2 — Upper Int.", enabled: false },
+		{ code: "C1", label: "C1 — Advanced", enabled: false },
+	];
 
 	useEffect(() => {
 		document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
@@ -61,15 +71,21 @@ export default function App() {
 	};
 
 	async function startExam() {
+		const count = Math.max(1, Math.floor(questionCount || 1));
 		setLoading(true);
 		setError(null);
 		try {
 			const [qRes, aRes] = await Promise.all([
-				fetch(`${API_URL}/api/v1/exams/${SEED_EXAM_ID}/modules/READING/questions`),
+				fetch(`${API_URL}/api/v1/exams/${SEED_EXAM_ID}/modules/READING/questions?level=${level}&limit=${count}`),
 				fetch(`${API_URL}/api/v1/exams/${SEED_EXAM_ID}/modules/READING/attempts`, {
 					method: "POST",
 					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({ user_id: TESTER_USER_ID, exam: "TEF" }),
+					body: JSON.stringify({
+						user_id: TESTER_USER_ID,
+						exam: "TEF",
+						cefr_level: level,
+						question_count: count,
+					}),
 				}),
 			]);
 
@@ -79,6 +95,10 @@ export default function App() {
 
 			const qData: Question[] = await qRes.json();
 			const aData: Attempt = await aRes.json();
+
+			if (!qData || qData.length === 0) {
+				throw new Error(`No questions available for CEFR ${level} yet.`);
+			}
 
 			setQuestions(qData);
 			setAttempt(aData);
@@ -142,7 +162,7 @@ export default function App() {
 						{dark ? (
 							<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
 								<circle cx="12" cy="12" r="4" />
-								<path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+								<path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l1.41 1.41" />
 							</svg>
 						) : (
 							<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -160,7 +180,30 @@ export default function App() {
 				{screen === "start" && (
 					<div className="card">
 						<h1>TEF Canada — Mini Diagnostic</h1>
-						<p>5-question Reading comprehension sample covering CEFR A2 through C1. Your answers save automatically as you select them.</p>
+						<div className="level-grid">
+							{LEVELS.map((l) => (
+								<button key={l.code} type="button" disabled={!l.enabled} className={level === l.code ? "selected" : ""} onClick={() => setLevel(l.code)}>
+									{l.code}
+									{!l.enabled && <small> Soon</small>}
+								</button>
+							))}
+						</div>
+
+						<div className="count-field">
+							<label htmlFor="question-count">Number of questions</label>
+							<input
+								id="question-count"
+								type="number"
+								min={1}
+								step={1}
+								value={questionCount}
+								onChange={(e) => setQuestionCount(Math.max(1, parseInt(e.target.value, 10) || 1))}
+							/>
+						</div>
+
+						<p>
+							{questionCount} reading comprehension question{questionCount === 1 ? "" : "s"} covering CEFR {level}. Your answers save automatically as you select them.
+						</p>
 						<button className="primary" onClick={startExam} disabled={loading}>
 							{loading ? "Loading..." : "Start Test"}
 						</button>
@@ -178,7 +221,7 @@ export default function App() {
 							</section>
 
 							<section className="panel">
-								<div className="meta">Question {currentQuestion.position}</div>
+								<div className="meta">Question {currentIndex + 1}</div>
 								<p className="prompt">{currentQuestion.prompt_text}</p>
 								<div className="options">
 									{currentQuestion.options.map((opt, idx) => {

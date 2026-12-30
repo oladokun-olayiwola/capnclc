@@ -207,3 +207,93 @@ func (r *ExamRepository) GradeAndSubmitAttempt(ctx context.Context, attemptID uu
 	}
 	return &updated, nil
 }
+
+func (r *ExamRepository) GetRandomQuestionsByLevel(
+	ctx context.Context,
+	examID uuid.UUID,
+	module domain.ModuleType,
+	level string,
+	limit int,
+) ([]domain.Question, error) {
+	query := `
+		SELECT id, exam_id, module, position, prompt_text, passage_text, audio_url, options, points, cefr_level
+		FROM questions
+		WHERE exam_id = $1 AND module = $2 AND cefr_level = $3
+		ORDER BY RANDOM()
+		LIMIT $4
+	`
+	rows, err := r.pool.Query(ctx, query, examID, module, level, limit)
+	if err != nil {
+		return nil, fmt.Errorf("get random questions by level: %w", err)
+	}
+	defer rows.Close()
+
+	var questions []domain.Question
+	for rows.Next() {
+		var q domain.Question
+		var rawOptions []byte
+		if err := rows.Scan(
+			&q.ID, &q.ExamID, &q.Module, &q.Position,
+			&q.PromptText, &q.PassageText, &q.AudioURL,
+			&rawOptions, &q.Points, &q.CEFRLevel,
+		); err != nil {
+			return nil, err
+		}
+		if len(rawOptions) > 0 {
+			_ = json.Unmarshal(rawOptions, &q.Options)
+		}
+		questions = append(questions, q)
+	}
+	return questions, rows.Err()
+}
+
+func (r *ExamRepository) CreateAttemptWithLevel(
+	ctx context.Context,
+	userID, examID uuid.UUID,
+	module domain.ModuleType,
+	cefrLevel string,
+	questionCount int,
+	duration time.Duration,
+) (*domain.Attempt, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+
+	now := time.Now().UTC()
+	expiresAt := now.Add(duration)
+
+	var a domain.Attempt
+	err = tx.QueryRow(ctx, `
+		INSERT INTO attempts (user_id, exam_id, module, cefr_level, status, started_at, expires_at)
+		VALUES ($1, $2, $3, $4, 'IN_PROGRESS', $5, $6)
+		RETURNING id, user_id, exam_id, module, status, started_at, expires_at
+	`, userID, examID, module, cefrLevel, now, expiresAt).Scan(
+		&a.ID, &a.UserID, &a.ExamID, &a.Module, &a.Status, &a.StartedAt, &a.ExpiresAt,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("create attempt with level: %w", err)
+	}
+
+	// Snapshot the sampled question IDs for this attempt
+	_, err = tx.Exec(ctx, `
+		INSERT INTO attempt_questions (attempt_id, question_id, position)
+		SELECT $1, id, ROW_NUMBER() OVER (ORDER BY RANDOM())
+		FROM (
+			SELECT id
+			FROM questions
+			WHERE exam_id = $2 AND module = $3 AND cefr_level = $4
+			ORDER BY RANDOM()
+			LIMIT $5
+		) sampled
+	`, a.ID, examID, module, cefrLevel, questionCount)
+	if err != nil {
+		return nil, fmt.Errorf("snapshot attempt questions: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return &a, nil
+}
